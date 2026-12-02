@@ -17,7 +17,7 @@ Files keep the uid/gid/mode/SELinux label of the official images; added files ta
 Output: work/build/framework/<version>[-nofind][-debug]/{system,system_ext,product}.img + framework.json.
 Needs erofs-utils (fsck.erofs, mkfs.erofs), and for the camera fix Java, apktool, zipalign and apksigner.
 """
-import errno, glob, json, os, shutil, stat, subprocess, sys, tarfile, time, uuid
+import errno, glob, json, os, re, shutil, stat, subprocess, sys, tarfile, time, uuid
 
 from pathlib import Path
 from xml.dom import minidom
@@ -209,8 +209,6 @@ def edit_lines(path, fn):
     open(path, 'w', encoding='utf-8', errors='surrogateescape').write('\n'.join(out) + '\n')
 
 
-
-
 def use_lenovo_pen_hid(system, product):
     """Apply both framework-side overrides, or return the reason for skipping them."""
     path = Path(product.root).resolve() / 'etc/cust_features/device_features.xml'
@@ -263,6 +261,22 @@ def use_lenovo_pen_hid(system, product):
     system.add(native.relative_to(root).as_posix(), system.meta['system/etc/init/apexd.rc'], 0o100644)
     path.write_bytes(product_xml)
     return None
+
+
+def patch_device_features(path):
+    """The yupei fpsList has 120/90/60 while the panel, the UI and the display HAL also do 144.
+    Add 144 so the MIUI refresh-rate policy accepts the selection instead of falling back to 60 (#97)."""
+    s = open(path, encoding='utf-8', errors='surrogateescape').read()
+    m = re.search(r'<integer-array name="fpsList">.*?</integer-array>', s, re.S)
+    if not m:
+        raise SourceError('device_features/yupei.xml 里找不到 fpsList')
+    nums = [int(x) for x in re.findall(r'<item>(\d+)</item>', m.group(0))]
+    if 144 in nums:
+        return False
+    body = ''.join(f'        <item>{n}</item>\n' for n in sorted(set(nums) | {144}, reverse=True))
+    block = '<integer-array name="fpsList">\n' + body + '    </integer-array>'
+    open(path, 'w', encoding='utf-8', errors='surrogateescape').write(s[:m.start()] + block + s[m.end():])
+    return True
 
 
 def system_prop(lines, debug):
@@ -409,6 +423,11 @@ def build(xiaomi_dir=None, keep_finddevice=True, debug=False):
                lambda ls: product_prop(ls, miext_prop.splitlines(), keep_finddevice, debug))
     changes['product'].append('build.prop：4K 页、去掉 lcd_density、小米平板 8 身份、手写笔、skiagl'
                               + ('、.DEV' if keep_finddevice else ''))
+    df = os.path.join(P.root, 'etc', 'device_features', 'yupei.xml')
+    if os.path.isfile(df):
+        patched_fps = patch_device_features(df)
+        changes['product'].append('device_features/yupei.xml: fpsList 加入 144（#97）'
+                                  + ('' if patched_fps else '（已有 144，未改）'))
     for ov in OVERLAYS:
         src = os.path.join(WORK, 'overlay', ov)
         if os.path.exists(src):

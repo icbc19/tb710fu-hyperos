@@ -39,7 +39,7 @@ PEN_INIT = b'''
 on boot && property:ro.product.vendor.device=TB710FU && property:ro.product.device=yupei
     setprop persist.vendor.bluetooth.mipp.supported 0
 '''
-
+BUILD_PROP = '/build.prop'
 PASS = ('odm', 'vendor_dlkm', 'system_dlkm')
 
 
@@ -120,6 +120,92 @@ def strip_footer(src, dest):
                 o.write(b)
                 left -= len(b)
     return bool(info)
+
+
+def write_file(img, path, data, mode, uid=0, gid=0, selinux='u:object_r:vendor_file:s0'):
+    """Create a file inside an ext4 image with the given mode, owner and security.selinux."""
+    with tempfile.TemporaryDirectory() as t:
+        new, ea = os.path.join(t, 'new'), os.path.join(t, 'ea')
+        with open(new, 'wb') as f:
+            f.write(data)
+        with open(ea, 'wb') as f:
+            f.write(selinux.encode() + b'\0')
+        debugfs(img, f'write {new} {path}', f'sif {path} mode 0{0o100000 | mode:o}',
+                f'sif {path} uid {uid}', f'sif {path} gid {gid}',
+                f'ea_set -f {ea} {path} security.selinux', write=True)
+        st = debugfs(img, f'stat {path}')
+        got = (int(re.search(r'Mode:\s+0?([0-7]+)', st).group(1), 8),
+               int(re.search(r'User:\s+(\d+)', st).group(1)),
+               int(re.search(r'Group:\s+(\d+)', st).group(1)))
+        ea2 = os.path.join(t, 'ea2')
+        debugfs(img, f'ea_get -f {ea2} {path} security.selinux')
+        got += (open(ea2, 'rb').read().rstrip(b'\0'),)
+    want = (mode, uid, gid, selinux.encode())
+    if got != want:
+        raise SourceError(f'{path}: 新建文件元数据不对 {got}')
+
+
+def append_context(img, path, lines):
+    """Append lines to a text context file inside the image, keeping mode, owner and label."""
+    with tempfile.TemporaryDirectory() as t:
+        old = os.path.join(t, 'old')
+        debugfs(img, f'dump {path} {old}')
+        text = open(old, 'rb').read()
+    add = [l for l in lines if l.encode() not in text]
+    if not add:
+        return []
+    if text and not text.endswith(b'\n'):
+        text += b'\n'
+    replace_file(img, path, text + ''.join(f'{l}\n' for l in add).encode())
+    return add
+
+
+def _xiaomi_displayfeature_dir():
+    return os.path.join(WORK, 'build', 'xiaomi-displayfeature')
+
+
+def overlay_xiaomi_displayfeature(img):
+    """Copy the staged Xiaomi displayfeature HAL files into the Lenovo vendor image.
+
+    The staging directory is only present in the local refresh-rate experiment; a
+    normal build without it leaves the vendor image unchanged.
+    """
+    stage = _xiaomi_displayfeature_dir()
+    manifest = os.path.join(stage, 'files.sha256')
+    if not os.path.exists(manifest):
+        return None
+    want = {}
+    for line in open(manifest):
+        h, p = line.split(None, 1)
+        want[p.strip()] = h
+    files = []
+    for rel in sorted(want):
+        src = os.path.join(stage, 'files', rel.lstrip('/'))
+        data = open(src, 'rb').read()
+        got = hashlib.sha256(data).hexdigest()
+        if got != want[rel]:
+            raise SourceError(f'displayfeature staging 文件变了：{rel}')
+        path = '/' + rel.lstrip('/')
+        if path.startswith('/bin/hw/'):
+            mode, uid, gid, label = 0o755, 0, 2000, 'u:object_r:hal_lenovodisplay_default_exec:s0'
+        elif path.startswith('/etc/'):
+            mode, uid, gid, label = 0o644, 0, 0, 'u:object_r:vendor_configs_file:s0'
+        else:
+            mode, uid, gid, label = 0o644, 0, 0, 'u:object_r:vendor_file:s0'
+        write_file(img, path, data, mode, uid, gid, label)
+        files.append({'path': path, 'bytes': len(data), 'sha256': got})
+    fctx, sctx, pctx, props = [], [], [], []
+    for name, out in (('vendor_file_contexts.add', fctx), ('vendor_service_contexts.add', sctx),
+                      ('vendor_property_contexts.add', pctx), ('display-props.add', props)):
+        p = os.path.join(stage, name)
+        if os.path.exists(p):
+            out.extend(l.strip() for l in open(p) if l.strip() and not l.startswith('#'))
+    fadd = append_context(img, '/etc/selinux/vendor_file_contexts', fctx)
+    sadd = append_context(img, '/etc/selinux/vendor_service_contexts', sctx)
+    padd = append_context(img, '/etc/selinux/vendor_property_contexts', pctx)
+    badd = append_context(img, BUILD_PROP, props)
+    return {'stage': os.path.realpath(stage), 'files': files, 'file_contexts_added': fadd,
+            'service_contexts_added': sadd, 'property_contexts_added': padd, 'props_added': badd}
 
 
 def replace_file(img, path, data):
@@ -324,6 +410,7 @@ def edit_vendor(src, dest):
         replace_file(dest, FSTAB, new.encode())
     pen_status = apply_pen_init(dest)
     refresh_status = apply_refresh_switch(dest)
+    df = overlay_xiaomi_displayfeature(dest)
     if not fsck_clean(dest):
         raise SourceError('vendor: 改完后 e2fsck 检查不干净')
     run(resize, '-M', dest)
@@ -332,7 +419,7 @@ def edit_vendor(src, dest):
         raise SourceError('vendor: 收缩后 e2fsck 检查不干净')
     return {'file': FSTAB, 'erofs_added': added, 'pen_hid': pen_status, 'refresh_switch': refresh_status,
             'before_sha256': hashlib.sha256(text.encode()).hexdigest(),
-            'after_sha256': hashlib.sha256(new.encode()).hexdigest()}
+            'after_sha256': hashlib.sha256(new.encode()).hexdigest(), 'displayfeature': df}
 
 
 def latest_lenovo():
@@ -418,5 +505,12 @@ def report(out, res):
             print(f'vendor 手写笔 HID：{c["pen_hid"]}')
         if 'refresh_switch' in c:
             print(f'vendor 刷新率开关：{c["refresh_switch"]}')
+        df = c.get('displayfeature')
+        if df:
+            print(f'vendor displayfeature：{len(df["files"])} 个文件（{sum(f["bytes"] for f in df["files"]) / 2**20:.1f} MiB），'
+                  f'文件上下文 +{len(df["file_contexts_added"])}，服务上下文 +{len(df["service_contexts_added"])}，'
+                  f'属性上下文 +{len(df["property_contexts_added"])}，显示属性 +{len(df["props_added"])}')
+        else:
+            print('vendor displayfeature：跳过（没有 staging）')
     print(f'\n✅ {out}')
     return True
