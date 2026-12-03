@@ -122,17 +122,35 @@ def strip_footer(src, dest):
     return bool(info)
 
 
+def _stat(img, path):
+    """Return debugfs stat output, or None when the path does not exist."""
+    try:
+        return debugfs(img, f'stat {path}')
+    except SourceError as e:
+        if 'File not found by ext2_lookup' in str(e):
+            return None
+        raise
+
+
 def write_file(img, path, data, mode, uid=0, gid=0, selinux='u:object_r:vendor_file:s0'):
     """Create a file inside an ext4 image with the given mode, owner and security.selinux."""
+    if _stat(img, path):
+        raise SourceError(f'{path}: 目标文件已存在，拒绝覆盖')
+    parent = os.path.dirname(path) or '/'
+    if not _stat(img, parent):
+        raise SourceError(f'{path}: 父目录 {parent} 不存在')
     with tempfile.TemporaryDirectory() as t:
         new, ea = os.path.join(t, 'new'), os.path.join(t, 'ea')
         with open(new, 'wb') as f:
             f.write(data)
         with open(ea, 'wb') as f:
             f.write(selinux.encode() + b'\0')
-        debugfs(img, f'write {new} {path}', f'sif {path} mode 0{0o100000 | mode:o}',
-                f'sif {path} uid {uid}', f'sif {path} gid {gid}',
-                f'ea_set -f {ea} {path} security.selinux', write=True)
+        try:
+            debugfs(img, f'write {new} {path}', f'sif {path} mode 0{0o100000 | mode:o}',
+                    f'sif {path} uid {uid}', f'sif {path} gid {gid}',
+                    f'ea_set -f {ea} {path} security.selinux', write=True)
+        except SourceError as e:
+            raise SourceError(f'{path}: debugfs 写入失败（父目录或目标状态不对）：{e}')
         st = debugfs(img, f'stat {path}')
         got = (int(re.search(r'Mode:\s+0?([0-7]+)', st).group(1), 8),
                int(re.search(r'User:\s+(\d+)', st).group(1)),
@@ -160,52 +178,233 @@ def append_context(img, path, lines):
     return add
 
 
-def _xiaomi_displayfeature_dir():
-    return os.path.join(WORK, 'build', 'xiaomi-displayfeature')
+# Xiaomi displayfeature AIDL HAL from the yupei OS4.0.12.0 OTA (#97). Each entry is
+# (source partition, source path, source sha256, installed path, installed sha256).
+# The installed hashes differ because DT_NEEDED/DT_SONAME "libc++.so" is rewritten to
+# "libcxx.so" (same length). yupei's libc++ is installed as /lib64/libcxx.so so the new
+# service loads the libc++ version it was built against (the Lenovo vendor has neither).
+DISPLAYFEATURE_FILES = (
+    ('vendor', '/bin/hw/vendor.xiaomi.hardware.displayfeature_aidl-service', '536179621c28c6f0aef12c744f722465ee038b15b95126768b78341ba348ef34', '/bin/hw/vendor.xiaomi.hardware.displayfeature_aidl-service', '8ad9a791c4fc36431848125c0f3d2213b1e0de9b00541093def97ace2d7061d9'),
+    ('vendor', '/etc/vintf/manifest/vendor.xiaomi.hardware.displayfeature_aidl-service.xml', '253a815642469389117fdb980d158e93635c36e21d1cda5c06cc706abe2c0e24', '/etc/vintf/manifest/vendor.xiaomi.hardware.displayfeature_aidl-service.xml', '253a815642469389117fdb980d158e93635c36e21d1cda5c06cc706abe2c0e24'),
+    ('odm', '/lib64/hw/displayfeature.default.so', 'b36617381b4327ad4236c227c4858f1a374c6e21cf3920792a915f8e2c6140e7', '/lib64/hw/displayfeature.default.so', 'a5e6513d67fb61ae8f318257699f1947260e7a0d889c6fff432e7a3caabde050'),
+    ('odm', '/lib64/libMiDispDevManager.so', '21b9a5a8988ea99a1fae0080b251a6d51f001d93e07c8b2afbed3453a1674ea2', '/lib64/libMiDispDevManager.so', '51de69b6898911c3d680990d82a09a78614f163d3aecc76157500b8ebd8a992f'),
+    ('odm', '/lib64/libadaptivehdr.so', '0a050532b500c0111147dd9b2ed67eb9a6c9d8e4937f7cec08667ca818adc45e', '/lib64/libadaptivehdr.so', '1944e9d28d829dfebae4a6870caabc2d35bf09058f43286d37d29e06cc114b63'),
+    ('odm', '/lib64/libcolortempmode.so', 'dd71846f997fad978bd09702abe6652f73474085da67e5192ca97b0a1a8efde3', '/lib64/libcolortempmode.so', 'bea4abf350880891c3781412d718942ee16a6d7636145b3d9cb0809094293677'),
+    ('odm', '/lib64/libdisplaycount.so', '5ee612efebd2e9f0fd54a94f42bde64e274391e476eb9cf4228ea90ae4f576cc', '/lib64/libdisplaycount.so', '37d24765277a24088085af63cd3b1f1a6ccee7a5e30ae9f52fdb9ba6d8af9e81'),
+    ('odm', '/lib64/libdisplaylog.so', '19dd734a38657cf88e4cb7c4a4bf6a2385401a273705b517ce28b882f6780124', '/lib64/libdisplaylog.so', '6eb829b96453979440b3ef82bb9413382b2980323bb3eee30ac7ebca127cd52d'),
+    ('odm', '/lib64/libdither.so', '37456ed5303d387a41ef8a26cd258a66b6ffdb7ad1fb253cd7ef0ba3a751425e', '/lib64/libdither.so', 'bbffc97d51759845bbd16cf0153ac1c8001f4c6ffdbfed70557897535e9101d6'),
+    ('odm', '/lib64/libdynamicelvss.so', '532d411cdde60ed494bb397c787d0e22ed503feca0388f66b7b7d829cdaa8f81', '/lib64/libdynamicelvss.so', '28b10d6ed5863a2c30b9aba27a17b4a9610afacd0d67fac526f1fd172cc6a569'),
+    ('odm', '/lib64/libeyecare.so', '15d069f78efeeadba8ec9418e775d04f6a0f2898b6cb0df9060eccb831c93b93', '/lib64/libeyecare.so', '6a81e289f14d8395cf68792b8ded71ce95105921a0530a814089a69de3ed01fe'),
+    ('odm', '/lib64/libflatmode.so', 'c921435bb0431d76a98563c6d72aa68a0029adb0cfb0da9756a5b2b5432c99c3', '/lib64/libflatmode.so', 'f1d027558b3d52a495fd5f2dbb6ca6ce8ce38e1b162d479eefe0fb9781e366d1'),
+    ('odm', '/lib64/libfpsmonitor.so', '85587375e823b172e6f03c4faf9e6b6b768897f31c1a353f6d3a0b06e7c5d54b', '/lib64/libfpsmonitor.so', 'de15ea57aace948d81a35b28c3dd8364049b40dcc55c29265150d73ed7a08e5b'),
+    ('odm', '/lib64/libhistprocess.so', '940eba6ee935efc21c4ebcb6127aea24d69238b6e9d9e2ef1f2964b603d7f7b5', '/lib64/libhistprocess.so', 'f178d22274f431bb73038bf8df8612f2a5d03abf97883e76aaf6dd7097919564'),
+    ('odm', '/lib64/libmi-stc-HW-modulate.so', 'a761169fc864b2419267695abc4662c0e4ed0803a7d38e86f5e0c9fa66f0c353', '/lib64/libmi-stc-HW-modulate.so', '5db70a4bd623ffbc80a6a311433c73a21a36ae70b0586bd7743f4f34539e7c67'),
+    ('odm', '/lib64/libmiBrightness.so', '74a10f00580feb1f17cb7c92810880ecd7c006f23d132aa32639dfa52cebdfc0', '/lib64/libmiBrightness.so', '560bde9c1def210f8f81c93a36ed33f5c1b6fde8243beea6dbbdbf83366a399a'),
+    ('odm', '/lib64/libmiClstc.so', '5960401b68fc3d093b28bae580dcc97403e87e5d66e2165e7a734f422b34f994', '/lib64/libmiClstc.so', '1b67a4f10df0e6d2a516c26001a5b3684209be363dd9cc7a11eec65f1068a3c7'),
+    ('odm', '/lib64/libmiSensorCtrl.so', '2a8312df96620921cddef0660725a65a29e360c10eea8cb268063b1093a0d7e6', '/lib64/libmiSensorCtrl.so', 'b04c132020591d18562c8b2ca8c7bee81bda565d0a0fe6ba4a05ccf4ef79f2a1'),
+    ('odm', '/lib64/libmiXmlParser.so', 'c7f2716e5972d409f7bfc6f65283dab3804b2ab3a503c817202ef228168baaef', '/lib64/libmiXmlParser.so', '6af972c2146acb3729d0ee192ca243d9e2d07b43e0bfd365ef67fcdaff5637e2'),
+    ('odm', '/lib64/libmi_dspp.so', '583c92067c8f6c45b822b211703dbf397669379633f9d5ff7ea83f36864eb8bb', '/lib64/libmi_dspp.so', '187e950cc594209d6c1eaf2d70f8535cc29bc84fe6335d0a11b6a0d103151d53'),
+    ('odm', '/lib64/libmieventnodewatch.so', '2dddb97167f1980e44146cbb55b18fdce8d634247dd379a520f2547a5f38d4f5', '/lib64/libmieventnodewatch.so', 'db4e1efea4aaf7a0109091bdb782c3ca35cf23e74761d50e1a5e7ecd5eda9b3a'),
+    ('odm', '/lib64/libpaperMode.so', 'de4d34c704759986ded890c9e3a587c0b5e0202a0bb798b9d401ec471eb61f97', '/lib64/libpaperMode.so', '5d564e621fbfd6a47cc9a94566e79da637144251da46b510bbaf7b1661027591'),
+    ('odm', '/lib64/librhytheyecare.so', '61afa2396999579c9dd23dd021e5d43897d98a0fc7fea52d10aa14ad3d567c2b', '/lib64/librhytheyecare.so', '97500533b1cc580bb69d8130f74be7276fff2c2146c71106b6fa0af2f1d05ffe'),
+    ('odm', '/lib64/libsdr2hdr.so', '57bc2952dcff27ff1737a755733f0c93bbff5cfce1d2c6768b5acac62af4bc66', '/lib64/libsdr2hdr.so', '435bfef596dd6eab3b598af429dd180c2e6c5dd2dfd74871b0beb7df1fe8f6ee'),
+    ('odm', '/lib64/libsre.so', '9259fc16dddd4f5793c4389cafa94481223d0d856b4be2b5e79637a2311802d7', '/lib64/libsre.so', 'e68d5a988200ab0319271a7b41334d021954f2d885ab4e5d9fc46dede4c92832'),
+    ('odm', '/lib64/libtruetone.so', 'b3704f60f1c504358b0481421259e04e738bea3e95c3650f5a4139ec6423e6fc', '/lib64/libtruetone.so', '2c3ecfbf7688790cedcc95c33542ae7f329d896b51809b88e4ce6679c84219c4'),
+    ('odm', '/lib64/libvideomode.so', '96104c096ea807e168f23569c5138012b967f3f8903d22bdf6c09b15997ed438', '/lib64/libvideomode.so', '884c8be8d50e7ae2cd2bf978a0f9362d8456cfc788d5f6aa25b8de2d29698fe5'),
+    ('vendor', '/lib64/vendor.xiaomi.hardware.displayfeature_aidl-V2-ndk.so', '0aa49c4cd04346f435b6ad98650b5cf52a41d69e526eea43c11cc24536583429', '/lib64/vendor.xiaomi.hardware.displayfeature_aidl-V2-ndk.so', 'cd901ba5ca38db59f0d269ac7e3490c7fccf28baa9fd18d796b3398c466808bf'),
+    ('vendor', '/lib64/libc++.so', '794eb8fafd7be35da3725e9ec0b15189c6f4f2544f5b78afd8a647dde5b69195', '/lib64/libcxx.so', 'b0a6c1b8a547abc88d1ea30fd086468673dff2bd2b2d5e793e86f5243ba17624'),
+)
+# The donor rc also starts /vendor/bin/displayfeature and chowns Xiaomi-only sysfs nodes.
+# Those files/nodes are not part of the Lenovo vendor, so only the AIDL HAL service is installed.
+DISPLAYFEATURE_VERSION = 'OS4.0.12.0.XPZCNXM'
+DISPLAYFEATURE_RC = (
+    b'service vendor.displayfeatureaidl-hal /vendor/bin/hw/vendor.xiaomi.hardware.displayfeature_aidl-service\n'
+    b'    class hal\n'
+    b'    user system\n'
+    b'    group system graphics\n'
+)
+# Reuse the Lenovo display HAL SELinux domain (hal_lenovodisplay_default_exec /
+# hal_lenovodisplay_service): it already reads vendor files and talks to SurfaceFlinger.
+DISPLAYFEATURE_FILE_CONTEXTS = (
+    '/(vendor|system/vendor)/bin/hw/vendor\\.xiaomi\\.hardware\\.displayfeature_aidl-service u:object_r:hal_lenovodisplay_default_exec:s0',
+)
+DISPLAYFEATURE_SERVICE_CONTEXTS = (
+    'vendor.xiaomi.hardware.displayfeature_aidl.IDisplayFeature/default u:object_r:hal_lenovodisplay_service:s0',
+)
+DISPLAYFEATURE_PROPERTY_CONTEXTS = (
+    'ro.vendor.mi_sf. u:object_r:vendor_display_prop:s0',
+)
+# ro.vendor.fps.switch.default is already added by #100; do not duplicate it here.
+DISPLAYFEATURE_PROPS = (
+    'ro.vendor.mi_sf.new_dynamic_refresh_rate=120,60:5',       # MI-SF dynamic refresh ranges
+    'ro.vendor.mi_sf.support_aidl_display_config=true',       # MI-SF uses the displayfeature AIDL service
+    'ro.vendor.display.dynamic_refresh_rate=120,90,60,50:100,60,5',  # panel refresh modes
+    'ro.vendor.display.default_fps=60',
+    'ro.vendor.display.type=lcd',
+    'ro.vendor.display.mode_change_optimize.enable=true',
+    'debug.sf.set_idle_timer_ms=1100',
+)
+
+# The Lenovo display HAL domain does not read the display-property files or the Xiaomi
+# display data directory; these are the only denials logged by the displayfeature HAL
+# on TB710FU (boot_status_prop, vendor_display_prop, vndbinder, /mnt/vendor, /data/vendor/display).
+DISPLAYFEATURE_ALLOWS = (
+    '(allow hal_lenovodisplay_default vendor_display_vendor_data_file (dir (search)))',
+    '(allow hal_lenovodisplay_default boot_status_prop_34_0 (file (read getattr map open)))',
+    '(allow hal_lenovodisplay_default vendor_display_prop (file (read getattr map open)))',
+    '(allow hal_lenovodisplay_default vndbinder_device_34_0 (chr_file (read)))',
+    '(allow hal_lenovodisplay_default mnt_vendor_file_34_0 (dir (search)))',
+)
+
+
+def _latest_xiaomi():
+    c = sorted(glob.glob(os.path.join(WORK, 'xiaomi', '*', 'xiaomi.json')), key=os.path.getmtime)
+    return os.path.dirname(c[-1]) if c else None
+
+
+def _extract_erofs(img, dest):
+    exe = shutil.which('fsck.erofs')
+    if not exe:
+        raise SourceError('没有 fsck.erofs（erofs-utils）')
+    p = subprocess.run([exe, f'--extract={dest}', img], capture_output=True, text=True, errors='replace')
+    if p.returncode != 0:
+        raise SourceError(f'fsck.erofs 解包 {os.path.basename(img)} 失败：{(p.stdout + p.stderr)[-400:]}')
+
+
+def _elf_dynamic_strings(data):
+    """Yield (file offset, string) for each NUL-terminated string in the ELF dynamic string table."""
+    if len(data) < 64 or data[:4] != b'\x7fELF' or data[4] != 2 or data[5] != 1:
+        return
+    try:
+        e_phoff, = struct.unpack_from('<Q', data, 32)
+        e_phentsize, e_phnum = struct.unpack_from('<HH', data, 54)
+        loads, dyn = [], None
+        for i in range(e_phnum):
+            off = e_phoff + i * e_phentsize
+            if off + 56 > len(data):
+                return
+            p_type, = struct.unpack_from('<I', data, off)
+            p_offset, p_vaddr, _, p_filesz, _, _ = struct.unpack_from('<QQQQQQ', data, off + 8)
+            if p_type == 1:
+                loads.append((p_vaddr, p_offset, p_filesz))
+            elif p_type == 2:
+                dyn = (p_offset, p_filesz)
+        if not dyn:
+            return
+        strtab = strsz = None
+        doff, dsize = dyn
+        for off in range(doff, min(doff + dsize, len(data)) - 15, 16):
+            tag, val = struct.unpack_from('<QQ', data, off)
+            if tag == 5:
+                strtab = val
+            elif tag == 10:
+                strsz = val
+        if strtab is None or strsz is None:
+            return
+        soff = None
+        for vaddr, poff, psize in loads:
+            if vaddr <= strtab < vaddr + psize:
+                soff = poff + (strtab - vaddr)
+                break
+        if soff is None:
+            return
+        end = min(soff + strsz, len(data))
+        i = soff
+        while i < end:
+            j = data.find(b'\0', i, end)
+            if j < 0:
+                break
+            yield i, data[i:j]
+            i = j + 1
+    except struct.error:
+        return
+
+
+def _rewrite_libcxx(data):
+    """Rewrite ELF dynamic strings libc++.so -> libcxx.so (equal length), verifying the original."""
+    old, new = b'libc++.so\0', b'libcxx.so\0'
+    if old not in data:
+        return data, 0
+    buf = bytearray(data)
+    changed = 0
+    for off, s in _elf_dynamic_strings(data):
+        if s == old[:-1]:
+            if buf[off:off + len(old)] != old:
+                raise SourceError('ELF 动态字符串和预期不一致')
+            buf[off:off + len(old)] = new
+            changed += 1
+    if changed == 0:
+        raise SourceError('ELF 里有 libc++.so 但动态字符串表里没找到')
+    return bytes(buf), changed
 
 
 def overlay_xiaomi_displayfeature(img):
-    """Copy the staged Xiaomi displayfeature HAL files into the Lenovo vendor image.
+    """Install the yupei displayfeature AIDL HAL into the Lenovo vendor image (#97).
 
-    The staging directory is only present in the local refresh-rate experiment; a
-    normal build without it leaves the vendor image unchanged.
+    Inputs are extracted from the imported yupei vendor/odm images and checked against
+    the recorded hashes for OS4.0.12.0.XPZCNXM. Missing or different inputs are skipped
+    with a reason instead of aborting the build; write errors still abort.
     """
-    stage = _xiaomi_displayfeature_dir()
-    manifest = os.path.join(stage, 'files.sha256')
-    if not os.path.exists(manifest):
-        return None
-    want = {}
-    for line in open(manifest):
-        h, p = line.split(None, 1)
-        want[p.strip()] = h
-    files = []
-    for rel in sorted(want):
-        src = os.path.join(stage, 'files', rel.lstrip('/'))
-        data = open(src, 'rb').read()
-        got = hashlib.sha256(data).hexdigest()
-        if got != want[rel]:
-            raise SourceError(f'displayfeature staging 文件变了：{rel}')
-        path = '/' + rel.lstrip('/')
-        if path.startswith('/bin/hw/'):
-            mode, uid, gid, label = 0o755, 0, 2000, 'u:object_r:hal_lenovodisplay_default_exec:s0'
-        elif path.startswith('/etc/'):
-            mode, uid, gid, label = 0o644, 0, 0, 'u:object_r:vendor_configs_file:s0'
-        else:
-            mode, uid, gid, label = 0o644, 0, 0, 'u:object_r:vendor_file:s0'
-        write_file(img, path, data, mode, uid, gid, label)
-        files.append({'path': path, 'bytes': len(data), 'sha256': got})
-    fctx, sctx, pctx, props = [], [], [], []
-    for name, out in (('vendor_file_contexts.add', fctx), ('vendor_service_contexts.add', sctx),
-                      ('vendor_property_contexts.add', pctx), ('display-props.add', props)):
-        p = os.path.join(stage, name)
-        if os.path.exists(p):
-            out.extend(l.strip() for l in open(p) if l.strip() and not l.startswith('#'))
-    fadd = append_context(img, '/etc/selinux/vendor_file_contexts', fctx)
-    sadd = append_context(img, '/etc/selinux/vendor_service_contexts', sctx)
-    padd = append_context(img, '/etc/selinux/vendor_property_contexts', pctx)
-    badd = append_context(img, BUILD_PROP, props)
-    return {'stage': os.path.realpath(stage), 'files': files, 'file_contexts_added': fadd,
-            'service_contexts_added': sadd, 'property_contexts_added': padd, 'props_added': badd}
+    xdir = _latest_xiaomi()
+    if not xdir:
+        return {'skipped': '没有 import 过的小米底包'}
+    info = json.load(open(os.path.join(xdir, 'xiaomi.json')))
+    version = info.get('version')
+    if version != DISPLAYFEATURE_VERSION:
+        return {'skipped': f'小米版本 {version} 不是验证过的 {DISPLAYFEATURE_VERSION}'}
+    imgs = {'vendor': os.path.join(xdir, 'vendor.img'), 'odm': os.path.join(xdir, 'odm.img')}
+    for part, img_path in imgs.items():
+        if not os.path.exists(img_path):
+            return {'skipped': f'小米底包里没有 {part}.img'}
+
+    with tempfile.TemporaryDirectory(prefix='.displayfeature-', dir=WORK) as t:
+        roots = {}
+        for part, img_path in imgs.items():
+            roots[part] = os.path.join(t, part)
+            os.makedirs(roots[part])
+            try:
+                _extract_erofs(img_path, roots[part])
+            except SourceError as e:
+                return {'skipped': str(e)}
+
+        pending = []
+        for part, src, src_sha, dest, dest_sha in DISPLAYFEATURE_FILES:
+            path = os.path.join(roots[part], src.lstrip('/'))
+            if not os.path.exists(path):
+                return {'skipped': f'{part}:{src} 不存在'}
+            data = open(path, 'rb').read()
+            got = hashlib.sha256(data).hexdigest()
+            if got != src_sha:
+                return {'skipped': f'{part}:{src} sha256 不匹配（{got[:12]}…，预期 {src_sha[:12]}…）'}
+            out, needed = _rewrite_libcxx(data)
+            got = hashlib.sha256(out).hexdigest()
+            if got != dest_sha:
+                return {'skipped': f'{dest} 改写后 sha256 不匹配（{got[:12]}…，预期 {dest_sha[:12]}…）'}
+            pending.append((dest, out, needed))
+
+        for dest, out, needed in pending:
+            if dest.startswith('/bin/hw/'):
+                mode, uid, gid, label = 0o755, 0, 2000, 'u:object_r:hal_lenovodisplay_default_exec:s0'
+            elif dest.startswith('/etc/'):
+                mode, uid, gid, label = 0o644, 0, 0, 'u:object_r:vendor_configs_file:s0'
+            else:
+                mode, uid, gid, label = 0o644, 0, 0, 'u:object_r:vendor_file:s0'
+            write_file(img, dest, out, mode, uid, gid, label)
+        rc_path = '/etc/init/vendor.xiaomi.hardware.displayfeature_aidl-service.rc'
+        write_file(img, rc_path, DISPLAYFEATURE_RC, 0o644, 0, 0, 'u:object_r:vendor_configs_file:s0')
+        rc_sha = hashlib.sha256(DISPLAYFEATURE_RC).hexdigest()
+
+    files = [{'path': dest, 'bytes': len(out), 'sha256': hashlib.sha256(out).hexdigest(),
+              'needed_rewritten': needed} for dest, out, needed in pending]
+    files.append({'path': rc_path, 'bytes': len(DISPLAYFEATURE_RC), 'sha256': rc_sha})
+    fadd = append_context(img, '/etc/selinux/vendor_file_contexts', DISPLAYFEATURE_FILE_CONTEXTS)
+    sadd = append_context(img, '/etc/selinux/vendor_service_contexts', DISPLAYFEATURE_SERVICE_CONTEXTS)
+    padd = append_context(img, '/etc/selinux/vendor_property_contexts', DISPLAYFEATURE_PROPERTY_CONTEXTS)
+    badd = append_context(img, BUILD_PROP, DISPLAYFEATURE_PROPS)
+    aadd = append_context(img, '/etc/selinux/vendor_sepolicy.cil', DISPLAYFEATURE_ALLOWS)
+    return {'source': os.path.realpath(xdir), 'files': files,
+            'file_contexts_added': fadd, 'service_contexts_added': sadd,
+            'property_contexts_added': padd, 'props_added': badd, 'allows_added': aadd}
 
 
 def replace_file(img, path, data):
@@ -506,11 +705,14 @@ def report(out, res):
         if 'refresh_switch' in c:
             print(f'vendor 刷新率开关：{c["refresh_switch"]}')
         df = c.get('displayfeature')
-        if df:
+        if df and df.get('skipped'):
+            print(f'vendor displayfeature：跳过（{df["skipped"]}）')
+        elif df:
             print(f'vendor displayfeature：{len(df["files"])} 个文件（{sum(f["bytes"] for f in df["files"]) / 2**20:.1f} MiB），'
                   f'文件上下文 +{len(df["file_contexts_added"])}，服务上下文 +{len(df["service_contexts_added"])}，'
-                  f'属性上下文 +{len(df["property_contexts_added"])}，显示属性 +{len(df["props_added"])}')
+                  f'属性上下文 +{len(df["property_contexts_added"])}，显示属性 +{len(df["props_added"])}，'
+                  f'SELinux allow +{len(df["allows_added"])}')
         else:
-            print('vendor displayfeature：跳过（没有 staging）')
+            print('vendor displayfeature：跳过（没有小米底包）')
     print(f'\n✅ {out}')
     return True
