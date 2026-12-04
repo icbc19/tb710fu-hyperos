@@ -118,7 +118,13 @@ product 侧的其他改动（`pagesize.max`、`lcd_density`、device_features、
     - 加磁吸皮套按键映射 `hall_irq.kl`（#54）：霍尔传感器 `hall_irq` 合 / 开时发的是按键 252 / 253，不是 `SW_LID`，安卓的合盖休眠收不到；映射成 `SLEEP`（合上）/ `WAKEUP`（打开）。合 / 开对应哪个码按 `getevent` 抓到的顺序推断，真机核对；
     - 加 `etc/init/tb710fu.rc`：手写笔、双击唤醒、高触控采样率接到联想触摸驱动的 `/proc` 节点，lwky 的其余部分都不要；
     - `product/pangu/system` 和 mi_ext 的系统权限文件移进来。小米 vendor 开机时会把它们叠上去，联想 vendor 不会；com.tms.* NFC jar 不带。
-  - **system_ext**：不改，直接复制。
+  - **system_ext**：解包后重新打包；`framework/miui-services.jar` 用 baksmali/smali 打补丁（`tools/tb/miuiservices.py`）。
+    HyperOS 的护眼/`displayfeature` 依赖小米的 `display.mistcservice`、面板 LUT 和内核节点，联想 vendor/kernel 没有；
+    只换 STC 配置实测黑屏，所以保留 Settings 的小米护眼 UI（`screen_paper_mode` / `advanced_screen_paper_mode`），
+    由 `DisplayFeatureManagerService` 把蓝光过滤（`screen_paper_texture_level` / `screen_paper_texture_level_classic`）
+    经 `ColorDisplayManager.setNightDisplayActivated` / `setNightDisplayColorTemperature` 同步到 AOSP 夜间显示；
+    纸质纹理 `screen_texture_eyecare_level` 不动。补丁按稳定锚点插入，锚点缺失/不唯一就停下，并带标记和缓存；
+    真机（2026-12-04，519）：蓝光过滤滑块生效、纸质纹理保持、开机无 `VerifyError`。
   - **product**：
     - mi_ext/product 合并进来，原因同上；
     - `build.prop`：`pagesize.max=4096`（联想内核是 4K 页），去掉 `lcd_density`，并入 mi_ext 的属性，`.DEV`（小米账号需要，`--no-finddevice` 时不加）、手写笔、skiagl；
