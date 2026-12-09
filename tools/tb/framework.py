@@ -23,7 +23,7 @@ from pathlib import Path
 from xml.dom import minidom
 
 from . import layout, miuicamera
-from .vendor import PEN_FEATURES
+from .vendor import DISPLAYFEATURE_VERSION, PEN_FEATURES
 from .backup import file_sha256
 from .sources import WORK, SourceError
 
@@ -180,8 +180,6 @@ def edit_lines(path, fn):
     open(path, 'w', encoding='utf-8', errors='surrogateescape').write('\n'.join(out) + '\n')
 
 
-
-
 def use_lenovo_pen_hid(system, product):
     """Apply both framework-side overrides, or return the reason for skipping them."""
     path = Path(product.root).resolve() / 'etc/cust_features/device_features.xml'
@@ -264,6 +262,20 @@ def disable_face_unlock(path):
             done.append(name)
     open(path, 'w', encoding='utf-8', errors='surrogateescape').write(s)
     return '已关闭：' + '、'.join(done) if done else '已经是关闭的'
+def patch_device_features(path):
+    """The yupei fpsList has 120/90/60 while the panel, the UI and the display HAL also do 144.
+    Add 144 so the MIUI refresh-rate policy accepts the selection instead of falling back to 60 (#97)."""
+    s = open(path, encoding='utf-8', errors='surrogateescape').read()
+    m = re.search(r'<integer-array name="fpsList">.*?</integer-array>', s, re.S)
+    if not m:
+        raise SourceError('device_features/yupei.xml 里找不到 fpsList')
+    nums = [int(x) for x in re.findall(r'<item>(\d+)</item>', m.group(0))]
+    if 144 in nums:
+        return False
+    body = ''.join(f'        <item>{n}</item>\n' for n in sorted(set(nums) | {144}, reverse=True))
+    block = '<integer-array name="fpsList">\n' + body + '    </integer-array>'
+    open(path, 'w', encoding='utf-8', errors='surrogateescape').write(s[:m.start()] + block + s[m.end():])
+    return True
 
 
 def system_prop(lines, debug):
@@ -422,6 +434,16 @@ def build(xiaomi_dir=None, keep_finddevice=True, debug=False):
     if not os.path.isfile(df):
         raise SourceError('product 里没有 etc/device_features/yupei.xml：这个小米版本没核对过')
     changes['product'].append('device_features/yupei.xml：人脸解锁（' + disable_face_unlock(df) + '，#118）')
+    # 144 Hz only with the displayfeature HAL that vendor installs for this same verified Xiaomi version: without it
+    # the entry is offered but does nothing (package checks vendor really has the HAL from this package, #97)
+    if info['version'] == DISPLAYFEATURE_VERSION:
+        fps144 = patch_device_features(df) or 'already'
+        changes['product'].append('device_features/yupei.xml：fpsList 加入 144（#97）'
+                                  + ('' if fps144 is True else '（已有 144，未改）'))
+    else:
+        fps144 = False
+        changes['product'].append(f'device_features/yupei.xml：fpsList 不加 144（displayfeature HAL 只验证过 '
+                                  f'{DISPLAYFEATURE_VERSION}，#97）')
     for ov in OVERLAYS:
         src = os.path.join(WORK, 'overlay', ov)
         if os.path.exists(src):
@@ -467,7 +489,7 @@ def build(xiaomi_dir=None, keep_finddevice=True, debug=False):
 
     # images
     res = {'xiaomi': xiaomi_dir, 'version': info['version'], 'find_device': keep_finddevice, 'debug': debug,
-           'changes': changes, 'miuicamera': where, 'images': {}}
+           'changes': changes, 'fps144': bool(fps144), 'miuicamera': where, 'images': {}}
     for st in (S, P):
         print(f'  打包 {st.name}（EROFS lz4hc）…', flush=True)
         t0 = time.time()

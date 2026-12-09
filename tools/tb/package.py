@@ -74,6 +74,18 @@ def build(find_dir=None, nofind_dir=None, allow_debug=False):
         a, b = bc['find']['images'][n]['sha256'], bc['nofind']['images'][n]['sha256']
         if a != b:
             raise SourceError(f'两份启动链的 {n} 不同（应该只有 product 和 vbmeta_system 不同）')
+    # 144 Hz (#97): framework offers it only for the verified Xiaomi version; it works only when vendor really
+    # installed the displayfeature HAL from that same imported package
+    if fwv['find'].get('fps144'):
+        vj = os.path.join(bc['find']['inputs']['vendor'], 'vendor.json')
+        vc = (json.load(open(vj)).get('changes', {}).get('vendor') or [{}])[0] if os.path.exists(vj) else {}
+        df = vc.get('displayfeature') or {}
+        if not df.get('files'):
+            raise SourceError('framework 的 fpsList 加了 144，但 vendor 没装 displayfeature HAL（'
+                              + (df.get('skipped') or '没有记录') + '）：选 144 Hz 不会生效。重新跑 vendor，或看 vendor 的跳过原因')
+        if os.path.realpath(df.get('source') or '') != os.path.realpath(fwv['find']['xiaomi']):
+            raise SourceError(f'vendor 的 displayfeature 来自 {df.get("source")}，framework 用的是 {fwv["find"]["xiaomi"]}：'
+                              '要同一个小米底包，重新跑 vendor 或 framework --xiaomi')
     prof = bootchain.load_profile(os.path.join(WORK, 'device', 'latest.json'))
     dev = bc['find']['device']
     if prof['device'].get('chip_serial') != dev.get('chip_serial'):
