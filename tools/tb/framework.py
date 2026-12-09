@@ -5,7 +5,7 @@ Every change and its reason is listed in docs/porting.md ("框架侧"). In short
               product/pangu/system and mi_ext's system permission file moved in (Xiaomi's vendor overlays them at
               boot, the Lenovo vendor does not); Lenovo Tab Pen Plus and magnetic cover (hall_irq) key layouts
               (double tap to wake goes through the vendor touchstub, #119)
-  system_ext  unchanged (the image is copied)
+  system_ext  miui-services.jar patched: Xiaomi eye-care settings also drive the AOSP night display
   product     mi_ext/product merged in (same reason as pangu); build.prop: 4 KiB pages, no lcd_density,
               Xiaomi Pad 8 identity taken from the yupei odm (the Lenovo odm would otherwise make the device
               "TB710FU" to the Xiaomi framework), stylus on, skiagl;
@@ -22,7 +22,7 @@ import errno, glob, json, os, re, shutil, stat, subprocess, sys, tarfile, time, 
 from pathlib import Path
 from xml.dom import minidom
 
-from . import layout, miuicamera
+from . import layout, miuicamera, miuiservices
 from .vendor import DISPLAYFEATURE_VERSION, PEN_FEATURES
 from .backup import file_sha256
 from .sources import WORK, SourceError
@@ -351,15 +351,43 @@ def build(xiaomi_dir=None, keep_finddevice=True, debug=False):
     os.makedirs(stage, exist_ok=True)
     img = {n: os.path.join(xiaomi_dir, f'{n}.img') for n in ('system', 'system_ext', 'product', 'mi_ext')}
     print(f'框架侧：{xiaomi_dir} → {out}')
-    print('  读元数据、解包 system / product / mi_ext …', flush=True)
-    meta = {n: meta_of(img[n], os.path.join(out, f'meta_{n}.json')) for n in ('system', 'product', 'mi_ext')}
-    for n in ('system', 'product', 'mi_ext'):
+    print('  读元数据、解包 system / system_ext / product / mi_ext …', flush=True)
+    meta = {n: meta_of(img[n], os.path.join(out, f'meta_{n}.json'))
+            for n in ('system', 'system_ext', 'product', 'mi_ext')}
+    for n in ('system', 'system_ext', 'product', 'mi_ext'):
         extract(img[n], os.path.join(stage, n))
     S = Stage('system', os.path.join(stage, 'system'), meta['system'], info['version'])
+    E = Stage('system_ext', os.path.join(stage, 'system_ext'), meta['system_ext'], info['version'])
     P = Stage('product', os.path.join(stage, 'product'), meta['product'], info['version'])
     M = os.path.join(stage, 'mi_ext')
-    changes = {'system': [], 'product': []}
+    changes = {'system': [], 'system_ext': [], 'product': []}
     sysroot = os.path.join(S.root, 'system')
+
+    # system_ext: the Xiaomi displayfeature eye care needs kernel/panel nodes the Lenovo vendor does not have.
+    # Mirror the blue-light filter into the AOSP night display so the Settings entries still do something (#122).
+    print('  system_ext：护眼模式同步到 AOSP 夜间显示（apktool 解包 miui-services.jar 的 dex → 补丁 → 重新打包）…', flush=True)
+    fw = os.path.join(E.root, 'framework')
+    jar = os.path.join(fw, 'miui-services.jar')
+    if not os.path.isfile(jar):
+        raise SourceError('system_ext 里没有 framework/miui-services.jar：这个小米版本没核对过')
+    ms = miuiservices.build(jar, jar + '.tb710fu', os.path.join(out, 'miuiservices'))
+    if ms['patched']:
+        os.replace(jar + '.tb710fu', jar)         # same path: keeps the official uid/gid/mode/SELinux label
+        # compiled against the old dex (ART would refuse them and fall back to JIT), and the fs-verity metadata
+        # generated for the old files; files without .fsv_meta are ordinary (no product file has one)
+        stale = [jar + '.fsv_meta', jar + '.prof', jar + '.prof.fsv_meta']
+        for arch in glob.glob(os.path.join(fw, 'oat', '*')):
+            stale += [os.path.join(arch, f'miui-services.{x}{m}') for x in ('odex', 'vdex', 'art') for m in ('', '.fsv_meta')]
+        gone = sorted(os.path.relpath(f, E.root) for f in stale if os.path.isfile(f))
+        for f in stale:
+            if os.path.isfile(f):
+                os.remove(f)
+        ms['removed'] = gone
+        changes['system_ext'].append('framework/miui-services.jar：护眼模式同步到 AOSP 夜间显示（' + ms['dex']
+                                     + '），去掉旧的 ' + '、'.join(gone))
+    else:
+        print(f'  ⚠ 护眼补丁跳过（{ms["reason"]}）：miui-services.jar 原样保留，护眼模式不起作用，见 #122', flush=True)
+        changes['system_ext'].append(f'护眼模式补丁跳过：{ms["reason"]}')
 
     # system
     edit_lines(os.path.join(sysroot, 'build.prop'), lambda ls: system_prop(ls, debug))
@@ -489,8 +517,8 @@ def build(xiaomi_dir=None, keep_finddevice=True, debug=False):
 
     # images
     res = {'xiaomi': xiaomi_dir, 'version': info['version'], 'find_device': keep_finddevice, 'debug': debug,
-           'changes': changes, 'fps144': bool(fps144), 'miuicamera': where, 'images': {}}
-    for st in (S, P):
+           'changes': changes, 'fps144': bool(fps144), 'miuicamera': where, 'miuiservices': ms, 'images': {}}
+    for st in (S, P) + ((E,) if ms['patched'] else ()):
         print(f'  打包 {st.name}（EROFS lz4hc）…', flush=True)
         t0 = time.time()
         n = st.mkfs(os.path.join(out, f'{st.name}.img'))
@@ -499,7 +527,8 @@ def build(xiaomi_dir=None, keep_finddevice=True, debug=False):
         if st.skipped:
             print(f'    没打包 {len(st.skipped)} 个 macOS 访达元数据文件（{", ".join(st.skipped[:3])}…）', flush=True)
     rmtree(M)
-    shutil.copyfile(img['system_ext'], os.path.join(out, 'system_ext.img'))
+    if not ms['patched']:
+        shutil.copyfile(img['system_ext'], os.path.join(out, 'system_ext.img'))
     for n in ('system', 'system_ext', 'product'):
         p = os.path.join(out, f'{n}.img')
         with open(p, 'rb') as f:

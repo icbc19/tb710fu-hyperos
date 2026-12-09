@@ -394,8 +394,8 @@ def _build(t, apk, out_apk, work):
             'primary_dex_sha256': primary_dex_sha256, 'dex': sorted(patched), 'tools': versions(t)}
 
 
-def repack(src_apk, dst, replace):
-    """dst = src_apk without its signature files; every other entry keeps its compressed bytes exactly as they are
+def repack(src_apk, dst, replace, drop=SIGNATURE_FILES, label='小米相机'):
+    """dst = src_apk without the entries matching `drop` (its signature files); every other entry keeps its compressed bytes exactly as they are
     (no recompression, so the result does not depend on this host's zlib), the entries in `replace` are stored
     uncompressed (Android reads uncompressed dex directly). Same order, names, method and timestamps; no extra fields
     or data descriptors (zipalign pads, apksigner signs)."""
@@ -403,7 +403,7 @@ def repack(src_apk, dst, replace):
     with zipfile.ZipFile(src_apk) as z, open(src_apk, 'rb') as f, open(dst, 'wb') as o:
         central = []
         for info in z.infolist():
-            if SIGNATURE_FILES.match(info.filename):
+            if drop is not None and drop.match(info.filename):
                 continue
             name = info.filename.encode('utf-8')
             flags = 0x800 if any(ord(c) > 127 for c in info.filename) else 0
@@ -414,12 +414,12 @@ def repack(src_apk, dst, replace):
                 f.seek(info.header_offset)
                 sig, *_rest, nlen, elen = struct.unpack('<IHHHHHIIIHH', f.read(30))
                 if sig != 0x04034b50 or info.flag_bits & 1:
-                    raise SourceError(f'小米相机：{info.filename} 的本地头不对或是加密的：不打补丁')
+                    raise SourceError(f'{label}：{info.filename} 的本地头不对或是加密的：不打补丁')
                 f.seek(info.header_offset + 30 + nlen + elen)
                 data = f.read(info.compress_size)
                 method, crc, csize, usize = info.compress_type, info.CRC, info.compress_size, info.file_size
             if max(csize, usize, o.tell()) >= 0xffffffff:
-                raise SourceError('小米相机：APK 需要 zip64，不打补丁')
+                raise SourceError(f'{label}：需要 zip64，不打补丁')
             y, mo, d, h, mi, sec = info.date_time
             dtime, ddate = (h << 11) | (mi << 5) | (sec // 2), ((y - 1980) << 9) | (mo << 5) | d
             off = o.tell()
@@ -432,7 +432,7 @@ def repack(src_apk, dst, replace):
         for c in central:
             o.write(c)
         if len(central) >= 0xffff or cd_off >= 0xffffffff:
-            raise SourceError('小米相机：APK 需要 zip64，不打补丁')
+            raise SourceError(f'{label}：需要 zip64，不打补丁')
         o.write(struct.pack('<IHHHHIIH', 0x06054b50, 0, 0, len(central), len(central), o.tell() - cd_off, cd_off, 0))
 
 

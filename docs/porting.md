@@ -164,7 +164,22 @@ product 侧的其他改动（`pagesize.max`、`lcd_density`、device_features、
     - 加磁吸皮套按键映射 `hall_irq.kl`（#54）：霍尔传感器 `hall_irq` 合 / 开时发的是按键 252 / 253，不是 `SW_LID`，安卓的合盖休眠收不到；映射成 `SLEEP`（合上）/ `WAKEUP`（打开）。合 / 开对应哪个码按 `getevent` 抓到的顺序推断，真机核对；
     - 不加 lwky 的 `tb710fu.rc`：它的 `/proc` 写入都被 SELinux 拒绝（#119）；双击唤醒由 vendor 的 ITouchFeature 服务接管（见 #6）；
     - `product/pangu/system` 和 mi_ext 的系统权限文件移进来。小米 vendor 开机时会把它们叠上去，联想 vendor 不会；com.tms.* NFC jar 不带。
-  - **system_ext**：不改，直接复制。
+  - **system_ext**：`framework/miui-services.jar` 打护眼补丁（`tools/tb/miuiservices.py`，#122）后重新打包；补丁跳过时原样复制镜像。
+    HyperOS 的护眼/`displayfeature` 依赖小米的 `display.mistcservice`、面板 LUT 和内核节点，联想 vendor/kernel 没有；
+    只换 STC 配置实测黑屏，所以保留 Settings 的小米护眼 UI（`screen_paper_mode` / `advanced_screen_paper_mode`），
+    由 `DisplayFeatureManagerService` 把蓝光过滤（`screen_paper_texture_level` / `screen_paper_texture_level_classic`）
+    经 `ColorDisplayManager.setNightDisplayActivated` / `setNightDisplayColorTemperature` 同步到 AOSP 夜间显示；
+    纸质纹理 `screen_texture_eyecare_level` 不动。
+    - 等级 50..255 线性映射到本机夜间显示的色温范围（运行时取 `ColorDisplayManager.getMaximum/MinimumColorTemperature`，
+      即 `config_nightDisplayColorTemperatureMax/Min`；OS4.0.12.0 上是 4082K..2596K，AOSP 会把超出的值压到这个范围里）；
+    - 和小米相机补丁一样只让 dex 过 apktool（不加新工具），jar 按原条目逐条重打包、只换打了补丁的 dex，再 zipalign；
+      同一 apktool 版本构建结果逐字节一致，版本记在 framework.json 的 `miuiservices.tools`；
+    - 锚点（`updatePaperMode(ZZ)V`、`setScreenEyeCare(ZZ)V` / `setScreenEyeCareV4(ZZ)V` 的调用点）缺失或不唯一时不打补丁、
+      jar 原样保留，构建继续，原因写进 framework.json；
+    - 去掉按旧 dex 编译的 `framework/oat/*/miui-services.{odex,vdex,art}` 和 `miui-services.jar.prof`（否则 ART 校验和不符、
+      改为解释/JIT），以及这些文件和 jar 的 `.fsv_meta`（为旧文件生成的 fs-verity 元数据；没有 `.fsv_meta` 的文件是普通文件，
+      product 里的文件都没有）；
+    - 真机（2026-12-04，519，贡献者第一版）：蓝光过滤滑块生效、纸质纹理保持、开机无 `VerifyError`。
   - **product**：
     - mi_ext/product 合并进来，原因同上；
     - `build.prop`：`pagesize.max=4096`（联想内核是 4K 页），去掉 `lcd_density`，并入 mi_ext 的属性（并入的行也按上面改，同名键后者生效）、手写笔、skiagl。不再给 `ro.build.version.incremental` 加 `.DEV`：OS4.0.12.0 起 mi_ext 里的同名键一直把它覆盖掉，实际从未生效，参考平板上小米账号照常登录；查找设备卡住的原因是缺 IMTService（#89、#102），不靠把系统标成开发版绕过（#116）；
