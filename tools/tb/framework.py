@@ -352,15 +352,30 @@ def build(xiaomi_dir=None, keep_finddevice=True, debug=False):
     sysroot = os.path.join(S.root, 'system')
 
     # system_ext: the Xiaomi displayfeature eye care needs kernel/panel nodes the Lenovo vendor does not have.
-    # Mirror the paper-mode settings into the AOSP night display so the Settings entries still do something (#97).
-    print('  system_ext：护眼模式改走 AOSP 夜间显示（miui-services.jar）…', flush=True)
-    jar = os.path.join(E.root, 'framework', 'miui-services.jar')
+    # Mirror the blue-light filter into the AOSP night display so the Settings entries still do something (#122).
+    print('  system_ext：护眼模式同步到 AOSP 夜间显示（apktool 解包 miui-services.jar 的 dex → 补丁 → 重新打包）…', flush=True)
+    fw = os.path.join(E.root, 'framework')
+    jar = os.path.join(fw, 'miui-services.jar')
     if not os.path.isfile(jar):
         raise SourceError('system_ext 里没有 framework/miui-services.jar：这个小米版本没核对过')
-    ms = miuiservices.build(jar, jar + '.tb710fu')
-    os.replace(jar + '.tb710fu', jar)
-    changes['system_ext'].append('framework/miui-services.jar：护眼模式同步到 AOSP 夜间显示（'
-                                 + ('已打补丁' if ms['patched'] else ms['reason']) + '）')
+    ms = miuiservices.build(jar, jar + '.tb710fu', os.path.join(out, 'miuiservices'))
+    if ms['patched']:
+        os.replace(jar + '.tb710fu', jar)         # same path: keeps the official uid/gid/mode/SELinux label
+        # compiled against the old dex (ART would refuse them and fall back to JIT), and the fs-verity metadata
+        # generated for the old files; files without .fsv_meta are ordinary (no product file has one)
+        stale = [jar + '.fsv_meta', jar + '.prof', jar + '.prof.fsv_meta']
+        for arch in glob.glob(os.path.join(fw, 'oat', '*')):
+            stale += [os.path.join(arch, f'miui-services.{x}{m}') for x in ('odex', 'vdex', 'art') for m in ('', '.fsv_meta')]
+        gone = sorted(os.path.relpath(f, E.root) for f in stale if os.path.isfile(f))
+        for f in stale:
+            if os.path.isfile(f):
+                os.remove(f)
+        ms['removed'] = gone
+        changes['system_ext'].append('framework/miui-services.jar：护眼模式同步到 AOSP 夜间显示（' + ms['dex']
+                                     + '），去掉旧的 ' + '、'.join(gone))
+    else:
+        print(f'  ⚠ 护眼补丁跳过（{ms["reason"]}）：miui-services.jar 原样保留，护眼模式不起作用，见 #122', flush=True)
+        changes['system_ext'].append(f'护眼模式补丁跳过：{ms["reason"]}')
 
     # system
     edit_lines(os.path.join(sysroot, 'build.prop'), lambda ls: system_prop(ls, debug))
@@ -481,7 +496,7 @@ def build(xiaomi_dir=None, keep_finddevice=True, debug=False):
     # images
     res = {'xiaomi': xiaomi_dir, 'version': info['version'], 'find_device': keep_finddevice, 'debug': debug,
            'changes': changes, 'miuicamera': where, 'miuiservices': ms, 'images': {}}
-    for st in (S, P, E):
+    for st in (S, P) + ((E,) if ms['patched'] else ()):
         print(f'  打包 {st.name}（EROFS lz4hc）…', flush=True)
         t0 = time.time()
         n = st.mkfs(os.path.join(out, f'{st.name}.img'))
@@ -490,6 +505,8 @@ def build(xiaomi_dir=None, keep_finddevice=True, debug=False):
         if st.skipped:
             print(f'    没打包 {len(st.skipped)} 个 macOS 访达元数据文件（{", ".join(st.skipped[:3])}…）', flush=True)
     rmtree(M)
+    if not ms['patched']:
+        shutil.copyfile(img['system_ext'], os.path.join(out, 'system_ext.img'))
     for n in ('system', 'system_ext', 'product'):
         p = os.path.join(out, f'{n}.img')
         with open(p, 'rb') as f:
