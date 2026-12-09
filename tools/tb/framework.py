@@ -262,6 +262,8 @@ def disable_face_unlock(path):
             done.append(name)
     open(path, 'w', encoding='utf-8', errors='surrogateescape').write(s)
     return '已关闭：' + '、'.join(done) if done else '已经是关闭的'
+
+
 def patch_device_features(path):
     """The yupei fpsList has 120/90/60 while the panel, the UI and the display HAL also do 144.
     Add 144 so the MIUI refresh-rate policy accepts the selection instead of falling back to 60 (#97)."""

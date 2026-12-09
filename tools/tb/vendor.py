@@ -286,13 +286,14 @@ DISPLAYFEATURE_RC = (
     b'    user system\n'
     b'    group system graphics\n'
 )
-# Reuse the Lenovo display HAL SELinux domain (hal_lenovodisplay_default_exec /
-# hal_lenovodisplay_service): it already reads vendor files and talks to SurfaceFlinger.
+# Its own domain like yupei's vendor_hal_displayfeature_xiaomi_default (the Lenovo display HAL domain cannot open
+# /dev/vndbinder: the service aborted at start, #101).
+DISPLAYFEATURE_DOMAIN = 'tb_displayfeature'
 DISPLAYFEATURE_FILE_CONTEXTS = (
-    '/(vendor|system/vendor)/bin/hw/vendor\\.xiaomi\\.hardware\\.displayfeature_aidl-service u:object_r:hal_lenovodisplay_default_exec:s0',
+    '/(vendor|system/vendor)/bin/hw/vendor\\.xiaomi\\.hardware\\.displayfeature_aidl-service u:object_r:tb_displayfeature_exec:s0',
 )
 DISPLAYFEATURE_SERVICE_CONTEXTS = (
-    'vendor.xiaomi.hardware.displayfeature_aidl.IDisplayFeature/default u:object_r:hal_lenovodisplay_service:s0',
+    'vendor.xiaomi.hardware.displayfeature_aidl.IDisplayFeature/default u:object_r:tb_displayfeature_service:s0',
 )
 DISPLAYFEATURE_PROPERTY_CONTEXTS = (
     'ro.vendor.mi_sf. u:object_r:vendor_display_prop:s0',
@@ -309,19 +310,51 @@ DISPLAYFEATURE_PROPS = (
 )
 
 # {v} is the vendor policy version (34.0 -> 34_0), checked against plat_pub_versioned.cil before use.
-DISPLAYFEATURE_PLATFORM = ('boot_status_prop', 'vndbinder_device', 'mnt_vendor_file')
-DISPLAYFEATURE_VENDOR_TYPES = ('hal_lenovodisplay_default', 'hal_lenovodisplay_default_exec', 'hal_lenovodisplay_service',
-                               'vendor_display_prop', 'vendor_display_vendor_data_file')
-# The Lenovo display HAL domain does not read the display-property files or the Xiaomi
-# display data directory; these are the only denials logged by the displayfeature HAL
-# on TB710FU (boot_status_prop, vendor_display_prop, vndbinder, /mnt/vendor, /data/vendor/display).
-DISPLAYFEATURE_ALLOWS = (
-    '(allow hal_lenovodisplay_default vendor_display_vendor_data_file (dir (search)))',
-    '(allow hal_lenovodisplay_default boot_status_prop_{v} (file (read getattr map open)))',
-    '(allow hal_lenovodisplay_default vendor_display_prop (file (read getattr map open)))',
-    '(allow hal_lenovodisplay_default vndbinder_device_{v} (chr_file (read)))',
-    '(allow hal_lenovodisplay_default mnt_vendor_file_{v} (dir (search)))',
-)
+# What yupei's policy allows its displayfeature domain, kept to the types the Lenovo vendor and the platform have:
+# vndbinder (Qualcomm display services), hwbinder (display config HAL in the composer), the display properties and
+# data, and the clients that call it (SurfaceFlinger, system_server, Settings).
+DISPLAYFEATURE_CLIENTS = ('platform_app', 'priv_app', 'system_app', 'system_server', 'surfaceflinger')
+DISPLAYFEATURE_PLATFORM = ('init', 'servicemanager', 'vndservicemanager', 'hwservicemanager', 'vndbinder_device',
+                           'hwbinder_device', 'property_socket', 'boot_status_prop', 'mnt_vendor_file',
+                           'persist_debug_prop', 'default_prop') + DISPLAYFEATURE_CLIENTS
+DISPLAYFEATURE_VENDOR_TYPES = ('vendor_display_prop', 'vendor_display_vendor_data_file', 'vendor_persist_display_file',
+                               'vendor_qdisplay_service',
+                               'vendor_hal_display_config_hwservice', 'hal_graphics_composer_default')
+DISPLAYFEATURE_ALLOWS = tuple(stub_cil(
+    DISPLAYFEATURE_DOMAIN, 'Xiaomi displayfeature AIDL HAL (TB710FU, tb710fu-hyperos #97 #101)', DISPLAYFEATURE_CLIENTS, """\
+(allow tb_displayfeature surfaceflinger_{v} (binder (call transfer)))
+(allow tb_displayfeature system_server_{v} (binder (call transfer)))
+(allow tb_displayfeature vndbinder_device_{v} (chr_file (ioctl read write getattr lock map open)))
+(allow tb_displayfeature vndservicemanager_{v} (binder (call transfer)))
+(allow vndservicemanager_{v} tb_displayfeature (binder (transfer)))
+(allow vndservicemanager_{v} tb_displayfeature (dir (search)))
+(allow vndservicemanager_{v} tb_displayfeature (file (read open)))
+(allow vndservicemanager_{v} tb_displayfeature (process (getattr)))
+(allow tb_displayfeature vendor_qdisplay_service (service_manager (find)))
+(allow tb_displayfeature hwbinder_device_{v} (chr_file (ioctl read write getattr lock map open)))
+(allow tb_displayfeature hwservicemanager_{v} (binder (call transfer)))
+(allow hwservicemanager_{v} tb_displayfeature (binder (transfer)))
+(allow hwservicemanager_{v} tb_displayfeature (dir (search)))
+(allow hwservicemanager_{v} tb_displayfeature (file (read open)))
+(allow hwservicemanager_{v} tb_displayfeature (process (getattr)))
+(allow tb_displayfeature vendor_hal_display_config_hwservice (hwservice_manager (find)))
+(allow tb_displayfeature hal_graphics_composer_default (binder (call transfer)))
+(allow hal_graphics_composer_default tb_displayfeature (binder (call transfer)))
+(allow tb_displayfeature hal_graphics_composer_default (fd (use)))
+(allow hal_graphics_composer_default tb_displayfeature (fd (use)))
+(allow tb_displayfeature boot_status_prop_{v} (file (read getattr map open)))
+(allow tb_displayfeature vendor_display_prop (file (read getattr map open)))
+(allow tb_displayfeature vendor_display_prop (property_service (set)))
+(allow tb_displayfeature property_socket_{v} (sock_file (write)))
+(allow tb_displayfeature init_{v} (unix_stream_socket (connectto)))
+(allow tb_displayfeature mnt_vendor_file_{v} (dir (read getattr open search)))
+(allow tb_displayfeature vendor_persist_display_file (dir (read getattr open search)))
+(allow tb_displayfeature vendor_persist_display_file (file (read getattr map open)))
+(allow tb_displayfeature vendor_display_vendor_data_file (dir (ioctl read write create getattr setattr open add_name remove_name search)))
+(allow tb_displayfeature vendor_display_vendor_data_file (file (ioctl read write create getattr setattr append map unlink rename open)))
+(dontaudit tb_displayfeature persist_debug_prop_{v} (file (read)))
+(dontaudit tb_displayfeature default_prop_{v} (file (read)))
+""").splitlines())
 
 
 def _latest_xiaomi():
@@ -447,6 +480,9 @@ def overlay_xiaomi_displayfeature(img, xdir):
     missing += [t for t in DISPLAYFEATURE_VENDOR_TYPES if t.encode() not in names]
     if missing:
         return {'skipped': '策略里没有 ' + '、'.join(missing), 'source': source}
+    d = DISPLAYFEATURE_DOMAIN
+    if names & {t.encode() for t in (d, d + '_exec', d + '_service')}:
+        return {'skipped': f'vendor 策略里已有 {d} 同名类型', 'source': source}
     instance = DISPLAYFEATURE_SERVICE_CONTEXTS[0].split()[0]
     if instance.encode() in files[SERVICE_CONTEXTS]:
         return {'skipped': f'vendor 已经有 {instance} 的服务上下文', 'source': source}
@@ -498,7 +534,7 @@ def overlay_xiaomi_displayfeature(img, xdir):
     # all checks passed: write
     for dest, out, _ in pending:
         if dest.startswith('/bin/hw/'):
-            mode, uid, gid, label = 0o755, 0, 2000, 'u:object_r:hal_lenovodisplay_default_exec:s0'
+            mode, uid, gid, label = 0o755, 0, 2000, f'u:object_r:{DISPLAYFEATURE_DOMAIN}_exec:s0'
         elif dest.startswith('/etc/'):
             mode, uid, gid, label = 0o644, 0, 0, 'u:object_r:vendor_configs_file:s0'
         else:

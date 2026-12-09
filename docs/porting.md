@@ -108,8 +108,9 @@ product 侧的其他改动（`pagesize.max`、`lcd_density`、device_features、
   - 刷新率（#97）：yupei 原版 ODM 启用 `ro.vendor.fps.switch.default=true`。构建时核对 TB710FU 的 `build.prop` 和联想显示属性映射，再补入开关并为该键添加 `vendor_display_prop` 的精确布尔映射。已有冲突配置或文件结构不匹配时保留原件，在终端和 `vendor.json` 记录原因。联想 495 + OS4.0.12.0.XPZCNXM 已在交互中验证 90/120 Hz；519 和交互时达到 144 Hz 仍待验证。
   - 144 Hz（#97）：装 yupei OS4.0.12.0.XPZCNXM 的 `displayfeature` AIDL HAL（`vendor.xiaomi.hardware.displayfeature_aidl-service`、
     它要的 odm 库，`libc++.so` 按 ELF 动态段改名为 `libcxx.so` 一起装，联想 vendor 里没有这两个库）。文件从导入的小米底包里取、逐个核对 sha256；
-    借联想显示 HAL 的 SELinux 域（`hal_lenovodisplay_default`），补 5 条 allow（平台类型按 vendor 的 `plat_sepolicy_vers.txt` 取版本，
-    先在 `plat_pub_versioned.cil` 里核对存在）和 7 个显示属性（`build.prop` 按键判断，已有不同的值时保留原值并在报告里列出）。
+    给它独立的 SELinux 域 `tb_displayfeature`（参照 yupei 策略里它自己的 `vendor_hal_displayfeature_xiaomi_default`，只保留联想 vendor 和平台都有的类型：
+    vndbinder / hwbinder、显示属性和数据目录、SurfaceFlinger / system_server / 设置的调用；借联想显示 HAL 的域时打不开 `/dev/vndbinder`，服务一启动就退出。
+    平台类型按 vendor 的 `plat_sepolicy_vers.txt` 取版本，先在 `plat_pub_versioned.cil` 里核对存在；和 yupei 系统侧策略联编通过，neverallow 与不加时同为 84 处）和 7 个显示属性（`build.prop` 按键判断，已有不同的值时保留原值并在报告里列出）。
     任何一项对不上都整体跳过 HAL，原因记进 `vendor.json`；`vendor.json` 记下所用小米底包的目录。
     framework 只在同一个已验证版本上给 `device_features/yupei.xml` 的 `fpsList` 加 144；`package` 发现 framework 加了 144、
     但 vendor 没装 HAL 或用的不是同一个小米底包时拒绝打包（否则设置里有 144 Hz、选了不生效）。
