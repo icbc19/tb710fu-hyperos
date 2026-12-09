@@ -3,9 +3,8 @@
 Started by sources.EdlSource with edl's own Python interpreter: `<python> edl_launch.py <edl arguments>`.
 Standard library plus the edlclient installed next to that interpreter; nothing in edl is changed on disk.
 
-edl's firehose.wait_for_data() gives up after four empty reads (about 4.4 s in all). Behind usbip (WSL2 +
-usbipd-win) the last megabytes of a write can still be queued on the Windows side when edl has handed them
-over, so the loader's ACK arrives later than that and edl reports `Error:{}`. Here edl stops waiting only
+edl's firehose.wait_for_data() gives up after four empty reads (about 4.4 s in all). When the USB path
+adds latency, the loader's ACK for a large write can arrive later than that and edl reports `Error:{}`. Here edl stops waiting only
 after TB_EDL_ACK_TIMEOUT seconds (default 60) in a row without any data; an answer that arrives quickly is
 returned exactly as before. If edlclient does not look as expected, edl runs unchanged.
 """

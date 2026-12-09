@@ -417,6 +417,77 @@ def tool(argv):
     return rc
 
 
+def _split_win_args(line):
+    """Split a Windows command line without treating backslashes as escapes; handles "a b" and --flag="a b".
+
+    Only double quotes group, as in cmd.exe: a single quote is an ordinary character (C:\\Users\\O'Brien\\abl.elf)."""
+    out, cur, quote, tok = [], [], False, False
+    for ch in line:
+        if quote:
+            if ch == '"':
+                quote = False
+            else:
+                cur.append(ch)
+        elif ch == '"':
+            quote, tok = True, True
+        elif ch.isspace():
+            if tok:
+                out.append(''.join(cur))
+                cur, tok = [], False
+        else:
+            cur.append(ch)
+            tok = True
+    if quote:
+        raise ValueError('引号没闭合')
+    if tok:
+        out.append(''.join(cur))
+    return out
+
+
+def _pull_needs_backup(argv):
+    """True when `pull` in menu `a` would invoke do_backup() (which requires 9008/edl outside Cygwin)."""
+    if '-h' in argv or '--help' in argv:
+        return False
+    # same order as cmd_pull(): --package, then --backup, then --new-backup / the latest complete backup
+    if any(a in ('--package', '--backup') or a.startswith(('--package=', '--backup=')) for a in argv[1:]):
+        return False
+    if '--new-backup' in argv:
+        return True
+    return not any(_backup_complete(p) for p in glob.glob(os.path.join(WORK, 'backup', '*', 'backup.json')))
+
+
+def _backup_complete(path):
+    """Same test as backup.latest(): an interrupted backup keeps backup.json with complete=False and is not used."""
+    try:
+        with open(path, encoding='utf-8') as f:
+            return bool(json.load(f).get('complete'))
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def run_build_cmd(argv):
+    """Run a build-side tb710fu.py subcommand in the platform build environment (Cygwin on Windows)."""
+    cmd, env = P.build_command(argv, WORK)
+    log(f'build cmd: {argv}')
+    print(f'\n$ tb710fu.py {" ".join(shlex.quote(a) for a in argv)}\n', flush=True)
+    if argv[0] == 'pull' and any(a == '--package' or a.startswith('--package=') for a in argv[1:]):
+        group = {'creationflags': subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == 'nt' else {'start_new_session': True}
+        try:
+            p = subprocess.Popen(cmd, env=env, cwd=KIT, **group)
+        except OSError as e:
+            print(f'✗ 启动失败：{e}')
+            return 127
+        try:
+            rc = p.wait()
+        except BaseException:
+            stop_tree(p)
+            raise
+    else:
+        rc = stream(cmd, env)
+    print(f'\n（tb710fu.py 结束，退出码 {rc}）')
+    return rc
+
+
 def usb_test():
     """Only the 9008 part of `doctor --usb` (the download checks of doctor are the kit's own environment check)."""
     global FRESH_9008
@@ -561,6 +632,7 @@ def xiaomi_download():
 
 
 BUILD_SPACE = 80 << 30
+BUILD_CMDS = ('pull', 'import', 'vendor', 'framework', 'bootchain', 'package')
 
 
 def build_steps():
@@ -579,8 +651,22 @@ def build_steps():
 
 def lenovo_parts():
     """Lenovo stock components already pulled into work/lenovo (kept for later upgrades), or []."""
-    return sorted(glob.glob(os.path.join(WORK, 'lenovo', '*', 'lenovo.json')) or
-                  [d for d in glob.glob(os.path.join(WORK, 'lenovo', '*')) if os.path.isdir(d)])
+    tools_dir = os.path.join(TOOL, 'tools')
+    if tools_dir not in sys.path:
+        sys.path.insert(0, tools_dir)
+    from tb import lenovo
+    ready = []
+    for p in sorted(glob.glob(os.path.join(WORK, 'lenovo', '*', 'lenovo.json'))):
+        if not os.path.isfile(os.path.join(os.path.dirname(p), 'vendor.img')):
+            continue
+        try:
+            with open(p, encoding='utf-8') as f:
+                info = json.load(f)
+        except (OSError, ValueError):
+            continue
+        if not lenovo.verdict(info):
+            ready.append(p)
+    return ready
 
 
 def build(first=0):
@@ -592,8 +678,8 @@ def build(first=0):
     if not os.path.isfile(os.path.join(WORK, 'device', 'latest.json')):
         print('✗ 还没有设备档案：先选 1 检查平板（启动链要按这台平板的回滚索引和公钥签）')
         return False
-    if not glob.glob(os.path.join(WORK, 'backup', '*', 'backup.json')):
-        print('✗ 还没有完整备份：先选 b（构建要用平板自己的联想组件和启动链组件）')
+    if not any(_backup_complete(p) for p in glob.glob(os.path.join(WORK, 'backup', '*', 'backup.json'))):
+        print('✗ 还没有做完的完整备份：先选 b（中断过的会接着做；构建要用平板自己的联想组件和启动链组件）')
         return False
     if not xiaomi_zip():
         print('✗ 还没有核对过的小米官方包：先选 x 下载（已下载的会核对 md5）')
@@ -613,7 +699,7 @@ def build(first=0):
         cmd, env = P.build_command(argv, WORK)
         out = []
         rc = stream(cmd, env, out)
-        if argv == ['pull'] and rc == 0 and any('没找到指纹' in l for l in out):
+        if argv == ['pull'] and rc != 0 and any('不是联想原厂' in l for l in out):
             print('\n✗ 平板上的系统已经不是联想原厂，备份里取不到原厂组件。用联想官方 9008 包取件：'
                   '把联想国行官方包放进 work/，在菜单 a 里输入  pull --package work/<包名>  （会问解压密码），再选 m')
             shutil.rmtree(os.path.join(WORK, 'lenovo'), ignore_errors=True)
@@ -684,11 +770,18 @@ def run_action(item):
     if key == 'a':
         SCREEN.leave()
         line = input('tb710fu.py 参数（例如 flash --stage system --dry-run）：').strip()
-        argv = shlex.split(line, posix=(P.name != 'Windows'))
+        try:
+            argv = _split_win_args(line) if P.name == 'Windows' else shlex.split(line)
+        except ValueError as e:
+            SCREEN.message(text, f'输入格式不对：{e}')
+            return
         if not argv:
             return
         needs_9008 = argv[0] in ('check', 'backup', 'flash', 'restore', 'restore-stock') or argv[:2] == ['doctor', '--usb']
     argv = list(argv or [])
+    if argv and argv[0] == 'pull' and _pull_needs_backup(argv):
+        SCREEN.message(text, '没有做完的完整备份（或指定了 --new-backup）：先选 b 做完整备份（中断过的会接着做），再执行 pull。')
+        return
     if needs_9008 and not (os.path.isfile(P.adb()) and os.path.isfile(P.libusb())):
         SCREEN.message(text, '还没有下载 9008 和 adb 用的依赖：先选 e 环境检查。')
         return
@@ -749,6 +842,8 @@ def run_action(item):
             print('还没有刷机包')
     elif argv == ['usb']:
         usb_test()
+    elif argv and argv[0] in BUILD_CMDS:
+        run_build_cmd(argv)
     else:
         tool(argv)
     input('\n按回车返回菜单…')

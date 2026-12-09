@@ -1,7 +1,8 @@
 # 新流程真机测试指南
 
-> **状态：参考平板真机跑通，邀请更多人测试。** 参考平板（作者自己的一台）上已真机跑通：从联想官方原厂 ZUXOS 1.5.04.495 两阶段刷入小米 OS4.0.5.0（2026-11-24；BL 锁着、`verifiedbootstate=green`、dm-verity 开）；之后 `flash --stage upgrade` 不清数据升级两次；装了 ArmadaOS Freedom 后用 `flash --stage system` 升到 OS4.0.12.0，Freedom 不受影响；`restore-stock` 多次刷回联想原厂。还没在真机上用过的：`restore`（写回自己的备份）。
-> **目前只有这一台真机**：你的平板原厂版本、之前刷过什么都可能不一样，测试就是要回答"在别的机器上能不能开机、哪些功能正常"。
+> **状态：多台平板真机跑通。** 原厂 ZUXOS 1.5.04.495 / 470 / 519 / 2.5.02.089 都有测试者两阶段刷入成功（macOS、Linux、Windows 刷机工具包），
+> 列表见 [README](../README.md) 的「状态」；参考平板另外跑通了不清数据升级、装 Freedom 后升级、`restore-stock`。还没有完整真机记录的：`restore`（写回自己的备份）。
+> 你的平板原厂版本、之前刷过什么都可能不一样，测试就是要回答"在别的机器上能不能开机、哪些功能正常"。
 
 新流程只用官方来源：联想原厂组件（从你的平板读，或联想官方 9008 包）+ 小米平板 8（yupei）官方 OTA，
 在你自己的电脑上构建一个**只属于你这台平板**的刷机包（绑定芯片序列号、当前槽、回滚索引），再用 9008 写入。
@@ -25,7 +26,7 @@
 | 项目 | 要求 |
 |---|---|
 | 平板 | TB710FU。原厂系统任意版本都可以先跑 `check`；ABL 必须信任 AOSP 测试密钥（`check` 会告诉你） |
-| 电脑 | Linux（构建已在 Ubuntu 上完整跑通）或 macOS（`check` / `backup` / `pull` 实测过，构建步骤用的是同样的工具）。Windows：用[刷机工具包](../kit/README.md)（原生运行，9008 走 WinUSB；#138、#142、#145 都用它刷成功）。**不要在 WSL2 里写入平板**：usbip 转发下写入实测失败，见下面的「Windows（WSL2）」 |
+| 电脑 | Linux 或 macOS（都有完整两阶段刷入的真机记录：#86、#117 / #84）。Windows：用[刷机工具包](../kit/README.md)（原生运行，9008 走 WinUSB），见下面的「Windows：用刷机工具包」 |
 | 磁盘 | 建议至少 150 GB 空闲：完整备份约 25 GB、联想包 7–8 GB、小米 OTA 约 10 GB、导入后 12 GB、构建中间产物和刷机包约 40 GB、写入时读回 super 约 11 GB |
 | Python | 3.8 以上，只用标准库 |
 | 工具 | `e2fsprogs`、`erofs-utils`（`mkfs.erofs` 需支持 `--tar`）、`lz4`、`7zz` 或 `7z`（读 .7z 包）、[bkerler/edl](https://github.com/bkerler/edl)、[GitHub CLI](https://cli.github.com/)（`gh`，已 `gh auth login`，用来提交报告） |
@@ -46,31 +47,10 @@ sudo apt install e2fsprogs erofs-utils lz4 7zip python3 python3-venv gh default-
 python3 -m venv tools/venv && tools/venv/bin/pip install git+https://github.com/bkerler/edl@1cda1a616748d608667b2d13b73a28d3197ceb45
 ```
 
-### Windows（WSL2：写入实测不可用）
+### Windows：用刷机工具包
 
-**Windows 用户请用[刷机工具包](../kit/README.md)**：它在 Windows 上原生运行 9008（WinUSB），构建在自带的 Cygwin 里跑，不需要 WSL。
-
-WSL2 里的 Ubuntu 能做不碰平板的步骤（`pull`、`import`、构建到 `package`）和只读的 9008 步骤（`check`、`backup`），
-但**写入（`flash`、`restore`、`restore-stock`）经 usbipd-win 转发实测不可用**：
-- #79、#145 两台平板写第一个分区（`boot_b`，96 MiB）都在进度 100% 后报 `firehose - [LIB]: Error:{}`；#145 冷启动重进 9008 后 `restore` 在同一分区、同一扇区同样失败；
-- 数据其实已经写进去了（#145 之后的备份里 `boot_b` 和写入的内容一致），只是 edl 收不到平板的确认，工具只能当失败处理、停在 9008，平板此时开不了机；
-- 工具经 `tools/tb/edl_launch.py` 把等确认的时间放宽到 60 秒（#82）也没用；读方向正常（`backup` 23 GB 一次过）；
-- 同一台平板、同一个刷机包，换原生 Windows 工具包后一次写完、全部读回一致（#145）。
-
-已经在 WSL2 里构建好的刷机包可以直接用：把 `work/out/<刷机包目录>` 复制到工具包的 `work/out/`，工具包会逐文件核对 sha256（#145 就是这样做的）。
-
-1. 装 WSL2 和 Ubuntu（管理员 PowerShell）：`wsl --install -d Ubuntu-24.04`，重启后打开 Ubuntu 设好用户名。
-   已经有 WSL1 的发行版：`wsl --set-version <名字> 2`。Ubuntu 24.04 的 erofs-utils 支持 `--tar`，更老的版本不一定。
-2. **仓库要克隆到 WSL 自己的文件系统里**（例如 `cd ~ && git clone https://github.com/lich-wang/tb710fu-hyperos && cd tb710fu-hyperos`，之后的命令都在这个目录里运行），
-   不要放在 `/mnt/c/...`：Windows 的盘不区分大小写、存不了文件权限和扩展属性，构建会出错，`doctor` 会拒绝。
-   WSL 默认最多用一半内存、磁盘放在 C 盘的虚拟磁盘里：C 盘要留出 150 GB 以上。
-3. 在 Ubuntu 里按上面「Debian / Ubuntu」一行装工具，再装 edl（同上）。
-4. 装 usbipd-win（管理员 PowerShell）：`winget install --interactive --exact dorssel.usbipd-win`（`--interactive`：装驱动要重启时先问你，不会直接重启）。
-5. 每次要用 9008 时：平板按住音量+插线进 9008 → 管理员 PowerShell 里 `usbipd list` 找到 `05c6:9008` 那一行的 BUSID →
-   `usbipd bind --busid <BUSID>`（同一个 USB 口只要做一次）→ `usbipd attach --wsl --busid <BUSID> --auto-attach`，**这个窗口一直开着**。
-   平板每次重新进 9008、工具每次让平板复位，USB 都会断开重连，`--auto-attach` 会自动重新挂进 WSL。
-   在 Ubuntu 里 `lsusb` 能看到 `05c6:9008` 就说明挂进来了。
-6. 之后不写平板的步骤和 Linux 完全一样（udev 规则也一样装）。`doctor` 会认出 WSL2、检查工作目录的位置，并提醒写入改用工具包。
+Windows 上请用[刷机工具包](../kit/README.md)：9008 原生运行（第一次按提示用 Zadig 把驱动换成 WinUSB），构建在工具包自带的 Cygwin 里跑，不用自己装环境。
+#138、#142、#145 都是用它刷成功的。
 
 ### 环境检查（动平板之前必须过）
 
@@ -91,7 +71,7 @@ python3 tools/tb710fu.py doctor --usb                 # 9008 实操：按提示�
   下面命令里的版本号换成你下载的那个。
 - **联想官方 9008 包**（视情况）：平板还是原厂系统时不需要（`pull` 从你自己的备份取；9008 加载器、原厂 495 要换的 CN 279 abl 仓库自带）；
   已刷过别的系统时要用它取联想组件。地址见 [boot-chain.md](boot-chain.md) 或 `doctor` 的输出。
-- **USB 驱动**：macOS 不需要装驱动；Linux 要有高通 9008（`05c6`）的 udev 规则，ModemManager 最好先停掉，`doctor` 会检查；Windows 用刷机工具包，第一次进 9008 时按提示用 Zadig 把驱动换成 WinUSB（不要用 WSL2 写入，见「Windows（WSL2）」）。
+- **USB 驱动**：macOS 不需要装驱动；Linux 要有高通 9008（`05c6`）的 udev 规则，ModemManager 最好先停掉，`doctor` 会检查；Windows 用刷机工具包，第一次进 9008 时按提示用 Zadig 把驱动换成 WinUSB。
   用能传数据的线，直接插电脑上的口。
 - **手动进 9008 必须会**：刷机中途平板开不了机时，只能靠按键进 9008 救回来，所以 `doctor --usb` 要求用按键进：
   拔线 → 长按电源 15–20 秒彻底关机 → 按住音量+（只按音量+）→ 插线（屏幕保持全黑就对了）。`doctor --usb` 通过了才继续。

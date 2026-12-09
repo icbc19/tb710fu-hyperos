@@ -11,13 +11,23 @@
 > `keystore`、`ssd`、`secdata`、`uefivarstore`、`cdt`、`ddr`）**任何时候都不要写**，动手前先完整备份。
 > 一切后果自负。
 
-## 状态：参考平板真机跑通，邀请更多人测试
+## 状态：多台平板真机跑通，欢迎继续测试
 
-参考平板（作者自己的一台）上已真机跑通：从联想官方原厂 ZUXOS 1.5.04.495 两阶段刷入小米 OS4.0.5.0（2026-11-24；BL 锁着、`verifiedbootstate=green`、dm-verity 开）；之后 `flash --stage upgrade` 不清数据升级两次；装了 ArmadaOS Freedom 后用 `flash --stage system` 升到 OS4.0.12.0，Freedom 不受影响；`restore-stock` 多次刷回联想原厂。还没在真机上用过的：`restore`（写回自己的备份）。
-**目前只有这一台真机**，不同原厂版本、不同机器的结果还需要更多人来测。愿意帮忙测试的，请看 **[docs/testing.md](docs/testing.md)**，
+除了作者的参考平板，已经有多位测试者在自己的平板上两阶段刷入成功（BL 锁着、`verifiedbootstate=green`、dm-verity 开）：
+
+| 原厂版本 | 报告 | 电脑 |
+|---|---|---|
+| ZUXOS 1.5.04.495 | 参考平板、#84、#127、#138、#142、#145 | macOS、Windows（原生 Python / 刷机工具包） |
+| ZUXOS 1.5.04.470 | #117（另做过一次不清数据升级） | Linux（CachyOS） |
+| ZUXOS 1.5.04.519 | #86 | Ubuntu 24.04 |
+| ZUXOS 2.5.02.089（Android 17） | #128 的报告者（#130 之后） | Windows 刷机工具包 |
+
+参考平板另外跑通了：`flash --stage upgrade` 不清数据升级；装了 ArmadaOS Freedom 后用 `flash --stage system` 升级，Freedom 不受影响；`restore-stock` 刷回联想原厂。
+还没有完整真机记录的：`restore`（写回自己的备份）。已知问题和功能清单见 #11。
+别的原厂版本、别的电脑还欢迎继续测，步骤见 **[docs/testing.md](docs/testing.md)**，
 结果用 [刷机报告](https://github.com/lich-wang/tb710fu-hyperos/issues/new?template=flash-report.yml) 提交（成功、失败、只跑到 `check` 都有用）。
 
-电脑：macOS、Linux；Windows 用下面的刷机工具包（不要在 WSL2 里写入平板：usbip 转发下写入实测失败，见 [docs/testing.md](docs/testing.md) 的「Windows（WSL2）」）。
+电脑：macOS、Linux；Windows 用下面的刷机工具包。
 
 > **不想自己装环境**：用 Windows / macOS 刷机工具包（[Releases](https://github.com/lich-wang/tb710fu-hyperos/releases) 下载，说明见 [kit/README.md](kit/README.md)）。
 > 解压后双击启动脚本，文字界面里按菜单：环境检查自动下载全部依赖 → 自动下载小米官方包 → 备份 → 本机构建 → 进 9008 刷入

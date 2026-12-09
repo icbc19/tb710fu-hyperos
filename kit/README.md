@@ -54,7 +54,7 @@ Windows 第一次进 9008 时会提示用 Zadig 把驱动换成 WinUSB（每台�
 | 联想组件 | 平板自己的完整备份（`pull`）；恢复联想原厂时用户自己提供联想官方包 |
 
 Windows 上的构建步骤在 Cygwin 里跑（Cygwin 的 Python 运行 `tb710fu.py`，和 Cygwin 编译的 `fsck.erofs` / `mkfs.erofs`
-用同一套文件系统语义：符号链接、文件名、长路径），不需要管理员权限，也不需要 WSL；9008 和刷入仍是原生 Windows（WinUSB）。
+用同一套文件系统语义：符号链接、文件名、长路径），不需要管理员权限；9008 和刷入仍是原生 Windows（WinUSB）。
 
 ## 代码结构
 
