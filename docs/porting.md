@@ -171,6 +171,11 @@ product 侧的其他改动（`pagesize.max`、`lcd_density`、device_features、
     由 `DisplayFeatureManagerService` 把蓝光过滤（`screen_paper_texture_level` / `screen_paper_texture_level_classic`）
     经 `ColorDisplayManager.setNightDisplayActivated` / `setNightDisplayColorTemperature` 同步到 AOSP 夜间显示；
     纸质纹理 `screen_texture_eyecare_level` 不动。
+    - 同步只在 `DisplayFeatureManagerService` 收到 `PHASE_BOOT_COMPLETED`（`mBootCompleted`）后执行，并在那里补一次同步
+      （开机前就开着护眼的情况）：更早的 `PHASE_SYSTEM_SERVICES_READY` 收到 `MSG_UPDATE_USERCHANGE` 时第一个用户还没启动，
+      `ColorDisplayService.mCurrentUser` 仍是 `USER_NULL`，写 `Settings.Secure` 抛
+      `IllegalArgumentException: Call does not support special user #-10000`，`system_server` 崩溃、开机卡 logo 循环
+      （#175，2026-12-13 真机 logcat 复现）；
     - 等级 50..255 线性映射到本机夜间显示的色温范围（运行时取 `ColorDisplayManager.getMaximum/MinimumColorTemperature`，
       即 `config_nightDisplayColorTemperatureMax/Min`；OS4.0.12.0 上是 4082K..2596K，AOSP 会把超出的值压到这个范围里）；
     - 和小米相机补丁一样只让 dex 过 apktool（不加新工具），jar 按原条目逐条重打包、只换打了补丁的 dex，再 zipalign；
@@ -181,7 +186,8 @@ product 侧的其他改动（`pagesize.max`、`lcd_density`、device_features、
       按 `screen_color_level` 在 DisplayTransformManager 的独立层（0x7f）放对角矩阵：暖色 = 6000K、冷色 = 7000K 的普朗克白点
       相对 6500K（线性 sRGB，最大分量归一到 1），自然 = 去掉矩阵；和夜间显示（护眼）等其他层由 AOSP 相乘。
       “智能色温调节”要色温传感器（这台平板有没有、联想 vendor 是否提供未查），不处理。
-    - 两个补丁各自检查锚点（护眼：`updatePaperMode(ZZ)V`、`setScreenEyeCare(ZZ)V` / `setScreenEyeCareV4(ZZ)V` 的调用点；
+    - 两个补丁各自检查锚点（护眼：`updatePaperMode(ZZ)V`、`setScreenEyeCare(ZZ)V` / `setScreenEyeCareV4(ZZ)V` 的调用点、
+      `mBootCompleted` 字段及其赋值点；
       色温：`handleScreenSchemeChange(Z)V` 及其调用点、`mColorSchemeCTLevel` 字段），缺失或不唯一时
       只跳过那一个，另一个照打；都跳过时 jar 原样保留。构建继续，原因写进 framework.json（`miuiservices.skipped`）；
     - 去掉按旧 dex 编译的 `framework/oat/*/miui-services.{odex,vdex,art}` 和 `miui-services.jar.prof`（否则 ART 校验和不符、

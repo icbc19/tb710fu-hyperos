@@ -8,6 +8,12 @@ through ColorDisplayManager (ColorDisplayService applies it through the Lenovo d
 is mapped linearly onto the device's own night display range (config_nightDisplayColorTemperatureMax..Min,
 read at run time), so the left end of the slider is the least warm tint the device allows.
 
+The mirror only runs once DisplayFeatureManagerService has seen PHASE_BOOT_COMPLETED, and runs once there: at
+PHASE_SYSTEM_SERVICES_READY the first user has not been started yet, ColorDisplayService still has
+mCurrentUser = UserHandle.USER_NULL, and writing the night display settings for that user throws
+IllegalArgumentException ("Call does not support special user #-10000") in system_server — a reboot loop when
+eye care was enabled. The boot-completed hook covers the "eye care was already on" case.
+
 Like the Xiaomi Camera patch, only the dex files go through apktool (no new tool); the jar is the original one
 entry by entry with only the patched dex replaced (stored), then zipalign. The jar is not signed.
 Color style (色彩: 生动 / 专业原色) needs nothing here: the Xiaomi displayfeature HAL (#101) passes it to MI-SF as
@@ -33,6 +39,13 @@ HELPER = '''
 
 .method private tb710fuSyncAospNightDisplay()V
     .locals 6
+
+    # Before PHASE_BOOT_COMPLETED ColorDisplayService has no current user yet and writes as USER_NULL, which
+    # SettingsProvider rejects (IllegalArgumentException) and takes system_server down with it.
+    iget-boolean v0, p0, Lcom/android/server/display/DisplayFeatureManagerService;->mBootCompleted:Z
+    if-nez v0, :cond_tb_booted
+    return-void
+    :cond_tb_booted
 
     iget-object v0, p0, Lcom/android/server/display/DisplayFeatureManagerService;->mResolver:Landroid/content/ContentResolver;
 
@@ -183,13 +196,28 @@ class Skip(Exception):
     """The anchors are not there: leave the jar as it is."""
 
 
+SYNC_CALL = ('    invoke-direct {p0}, Lcom/android/server/display/DisplayFeatureManagerService;'
+             '->tb710fuSyncAospNightDisplay()V\n')
+
+# PHASE_BOOT_COMPLETED is the first point where the first user has been started, so ColorDisplayService knows which
+# user to write for; sync there as well for a tablet that boots with eye care already enabled.
+BOOT_COMPLETED_IPUT = re.compile(r'^    iput-boolean v\d+, p0, Lcom/android/server/display/'
+                                 r'DisplayFeatureManagerService;->mBootCompleted:Z\n', re.M)
+
+
 def patch_eyecare(smali):
-    """Eye care → AOSP night display: the helper and its two call sites. Skip when an anchor is missing or ambiguous."""
+    """Eye care → AOSP night display: the helper, its two call sites and the PHASE_BOOT_COMPLETED sync. Skip when
+    an anchor is missing or ambiguous."""
     if MARK in smali:
         raise Skip('已经有补丁标记')
     anchor = '.method private updatePaperMode(ZZ)V'
     if smali.count(anchor) != 1:
         raise Skip(f'{anchor} 有 {smali.count(anchor)} 处（应为 1）')
+    if '.field private mBootCompleted:Z' not in smali and '.field private final mBootCompleted:Z' not in smali:
+        raise Skip('没有字段 mBootCompleted:Z')
+    boots = BOOT_COMPLETED_IPUT.findall(smali)
+    if len(boots) != 1:
+        raise Skip(f'mBootCompleted 的赋值点有 {len(boots)} 处（应为 1）')
     calls = []
     for call in ('setScreenEyeCare(ZZ)V', 'setScreenEyeCareV4(ZZ)V'):
         old = f'    invoke-direct {{p0, p1, p2}}, Lcom/android/server/display/DisplayFeatureManagerService;->{call}\n'
@@ -198,9 +226,8 @@ def patch_eyecare(smali):
         calls.append(old)
     smali = smali.replace(anchor, HELPER + anchor, 1)
     for old in calls:
-        smali = smali.replace(old, old + '    invoke-direct {p0}, Lcom/android/server/display/DisplayFeatureManagerService;'
-                              '->tb710fuSyncAospNightDisplay()V\n', 1)
-    return smali
+        smali = smali.replace(old, old + SYNC_CALL, 1)
+    return BOOT_COMPLETED_IPUT.sub(lambda m: m.group(0) + SYNC_CALL, smali)
 
 
 COLOR_CALL = re.compile(r'^    invoke-direct \{p0, [pv]\d+\}, Lcom/android/server/display/DisplayFeatureManagerService;'
